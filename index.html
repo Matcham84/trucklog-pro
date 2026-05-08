@@ -288,7 +288,6 @@ body.dark .alert-warning{color:#FF9500}
 <div class="page" id="page-settings">
   <div class="header"><h1>⚙️ Impostazioni</h1><p>Configurazione app</p></div>
 
-  <!-- BACKUP NAS -->
   <div class="section-title" style="padding-top:12px">💾 Backup dati</div>
   <div class="backup-card">
     <div class="backup-title">📁 Backup per NAS Synology</div>
@@ -328,7 +327,7 @@ body.dark .alert-warning{color:#FF9500}
       <button class="btn" style="width:100%;margin:0;background:rgba(255,59,48,0.1);color:var(--red)" onclick="confirmClear()">🗑 Cancella tutti i dati</button>
     </div>
   </div>
-  <p style="text-align:center;font-size:12px;color:var(--text4);padding:16px">TruckLog Pro v4.0 · by Mirko</p>
+  <p style="text-align:center;font-size:12px;color:var(--text4);padding:16px">TruckLog Pro v4.1 · by Mirko</p>
 </div>
 
 <nav class="nav">
@@ -340,7 +339,6 @@ body.dark .alert-warning{color:#FF9500}
   <button class="nav-btn" id="nav-settings" onclick="navigateTo('settings')"><span class="nav-icon">⚙️</span>Impostazioni</button>
 </nav>
 
-<!-- MODALS -->
 <div class="modal-overlay" id="modal-ordine">
   <div class="modal">
     <div class="modal-handle"></div>
@@ -409,8 +407,19 @@ body.dark .alert-warning{color:#FF9500}
 
 </div>
 <script>
-let state={turnoCorrente:'mattina',turnoAttivo:false,startTime:null,driveSeconds:0,totalSeconds:0,movingSpeedReadings:[],speedBuffer:[],currentSpeed:0,distance:0,route:[],watchId:null,lastPos:null,timerInterval:null,gpsSimInterval:null,wakeLock:null};
+// ============================================================
+// STATE — Timer independente dai background events
+// ============================================================
+let state={
+  turnoCorrente:'mattina',turnoAttivo:false,startTime:null,
+  backgroundTime:0, // tempo accumulato quando app va in background
+  driveSeconds:0,totalSeconds:0,movingSpeedReadings:[],speedBuffer:[],
+  currentSpeed:0,distance:0,route:[],
+  watchId:null,lastPos:null,timerInterval:null,gpsSimInterval:null,wakeLock:null
+};
+
 const DB={get:(k,d)=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):d;}catch{return d;}},set:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch{}}};
+
 let turni=DB.get('trucklog_turni',[]);
 let ordini=DB.get('trucklog_ordini',[]);
 let manutenzioni=DB.get('trucklog_maint',[]);
@@ -422,15 +431,52 @@ let leafletMap=null;
 function saveAll(){DB.set('trucklog_turni',turni);DB.set('trucklog_ordini',ordini);DB.set('trucklog_maint',manutenzioni);DB.set('trucklog_km_log',kmLog);}
 
 // ============================================================
-// BACKUP NAS — Export/Import JSON
+// GESTIONE BACKGROUND — Timer continua anche in background
+// ============================================================
+window.addEventListener('visibilitychange',()=>{
+  if(document.hidden){
+    if(state.turnoAttivo){
+      state.backgroundTime=Date.now();
+    }
+  } else {
+    if(state.turnoAttivo&&state.backgroundTime>0){
+      const bgDuration=Math.floor((Date.now()-state.backgroundTime)/1000);
+      state.totalSeconds+=bgDuration;
+      if(state.currentSpeed>=8){
+        state.driveSeconds+=bgDuration;
+      }
+      state.backgroundTime=0;
+      updateTimerDisplay();
+    }
+  }
+});
+
+// Timer indipendente che continua anche in background
+function tickTimer(){
+  if(!state.turnoAttivo)return;
+  state.totalSeconds++;
+  if(state.currentSpeed>=8){
+    state.driveSeconds++;
+    document.getElementById('alert-pausa').style.display='none';
+  } else if(state.totalSeconds>5){
+    document.getElementById('alert-pausa').style.display='flex';
+  }
+  updateTimerDisplay();
+}
+
+function updateTimerDisplay(){
+  document.getElementById('shift-timer').textContent=formatTime(state.totalSeconds);
+  document.getElementById('drive-time').textContent=formatTime(state.driveSeconds);
+  document.getElementById('total-time').textContent=formatTime(state.totalSeconds);
+  const avg=state.movingSpeedReadings.length>0?(state.movingSpeedReadings.reduce((a,b)=>a+b,0)/state.movingSpeedReadings.length).toFixed(1):0;
+  document.getElementById('avg-speed').innerHTML=avg+'<span class="metric-unit"> km/h</span>';
+}
+
+// ============================================================
+// BACKUP NAS
 // ============================================================
 function esportaBackupNAS(){
-  const data={
-    version:'4.0',
-    exportedAt:new Date().toISOString(),
-    exportedAtFormatted:new Date().toLocaleString('it-IT'),
-    turni,ordini,manutenzioni,kmLog
-  };
+  const data={version:'4.1',exportedAt:new Date().toISOString(),exportedAtFormatted:new Date().toLocaleString('it-IT'),turni,ordini,manutenzioni,kmLog};
   const json=JSON.stringify(data,null,2);
   const blob=new Blob([json],{type:'application/json'});
   const url=URL.createObjectURL(blob);
@@ -451,8 +497,8 @@ function importaBackup(event){
   reader.onload=e=>{
     try{
       const data=JSON.parse(e.target.result);
-      if(!data.turni&&!data.ordini){alert('❌ File non valido. Assicurati di selezionare un backup TruckLog Pro.');return;}
-      if(!confirm(`Vuoi ripristinare il backup del ${data.exportedAtFormatted||'data sconosciuta'}?\n\nTurni: ${(data.turni||[]).length}\n\n⚠️ I dati attuali verranno sostituiti.`))return;
+      if(!data.turni&&!data.ordini){alert('❌ File non valido.');return;}
+      if(!confirm(`Ripristinare backup del ${data.exportedAtFormatted||'data sconosciuta'}?\nTurni: ${(data.turni||[]).length}\n⚠️ I dati attuali verranno sostituiti.`))return;
       if(data.turni)turni=data.turni;
       if(data.ordini)ordini=data.ordini;
       if(data.manutenzioni)manutenzioni=data.manutenzioni;
@@ -460,7 +506,7 @@ function importaBackup(event){
       saveAll();
       renderReportList();renderOrdini();renderMaint();renderKm();
       alert(`✅ Backup ripristinato!\n${turni.length} turni recuperati.`);
-    }catch(err){alert('❌ Errore nella lettura del file. Il file potrebbe essere danneggiato.');}
+    }catch(err){alert('❌ Errore nella lettura del file.');}
   };
   reader.readAsText(file);
   event.target.value='';
@@ -491,7 +537,7 @@ function releaseWakeLock(){if(state.wakeLock){state.wakeLock.release();state.wak
 function selezionaTurno(t){if(state.turnoAttivo)return;state.turnoCorrente=t;document.getElementById('btn-mattina').classList.toggle('active',t==='mattina');document.getElementById('btn-pomeriggio').classList.toggle('active',t==='pomeriggio');}
 
 function avviaTurno(){
-  state.turnoAttivo=true;state.startTime=new Date();
+  state.turnoAttivo=true;state.startTime=new Date();state.backgroundTime=0;
   state.driveSeconds=0;state.totalSeconds=0;state.movingSpeedReadings=[];state.speedBuffer=[];
   state.currentSpeed=0;state.distance=0;state.route=[];state.lastPos=null;
   const isMat=state.turnoCorrente==='mattina';
@@ -502,35 +548,19 @@ function avviaTurno(){
   requestWakeLock();startGPS();state.timerInterval=setInterval(tickTimer,1000);
 }
 
-function tickTimer(){
-  state.totalSeconds++;
-  if(state.currentSpeed>=8){state.driveSeconds++;document.getElementById('alert-pausa').style.display='none';}
-  else if(state.totalSeconds>5){document.getElementById('alert-pausa').style.display='flex';}
-  document.getElementById('shift-timer').textContent=formatTime(state.totalSeconds);
-  document.getElementById('drive-time').textContent=formatTime(state.driveSeconds);
-  document.getElementById('total-time').textContent=formatTime(state.totalSeconds);
-  const avg=state.movingSpeedReadings.length>0?(state.movingSpeedReadings.reduce((a,b)=>a+b,0)/state.movingSpeedReadings.length).toFixed(1):0;
-  document.getElementById('avg-speed').innerHTML=avg+'<span class="metric-unit"> km/h</span>';
-}
-
 function fermaTurno(){
   if(!confirm('Terminare il turno?'))return;
   clearInterval(state.timerInterval);stopGPS();releaseWakeLock();state.turnoAttivo=false;
   const avg=state.movingSpeedReadings.length>0?parseFloat((state.movingSpeedReadings.reduce((a,b)=>a+b,0)/state.movingSpeedReadings.length).toFixed(1)):0;
   const maxSpd=filteredMax(state.movingSpeedReadings);
-  const t={id:Date.now(),tipo:state.turnoCorrente,data:state.startTime.toISOString(),totalSeconds:state.totalSeconds,driveSeconds:state.driveSeconds,avgSpeed:avg,maxSpeed:Math.round(maxSpd),distance:parseFloat(state.distance.toFixed(1)),route:state.route.slice(0,200),speedHistory:state.movingSpeedReadings.slice(-60)};
+  const t={id:Date.now(),tipo:state.turnoCorrente,data:state.startTime.toISOString(),totalSeconds:state.totalSeconds,driveSeconds:state.driveSeconds,avgSpeed:avg,maxSpeed:Math.round(maxSpd),distance:parseFloat(state.distance.toFixed(1)),route:state.route.slice(0,500),speedHistory:state.movingSpeedReadings.slice(-60)};
   turni.unshift(t);saveAll();
   resetHomeUI();
   alert(`✅ Turno salvato!\nDistanza: ${t.distance} km\nVel. media: ${t.avgSpeed} km/h\nVel. max: ${t.maxSpeed} km/h\nTempo guida: ${formatTime(t.driveSeconds)}\n\n💡 Ricordati di fare il backup nelle Impostazioni!`);
   navigateTo('report');
 }
 
-function filteredMax(readings){
-  if(readings.length===0)return 0;
-  if(readings.length<5)return Math.max(...readings);
-  const sorted=[...readings].sort((a,b)=>a-b);
-  return sorted[Math.floor(sorted.length*0.95)];
-}
+function filteredMax(readings){if(readings.length===0)return 0;if(readings.length<5)return Math.max(...readings);const sorted=[...readings].sort((a,b)=>a-b);return sorted[Math.floor(sorted.length*0.95)];}
 
 function resetHomeUI(){
   document.getElementById('btn-avvia').style.display='block';document.getElementById('btn-ferma').style.display='none';document.getElementById('gps-bar').style.display='none';document.getElementById('alert-pausa').style.display='none';
@@ -622,7 +652,7 @@ function renderOrdini(){
   const pw=document.getElementById('ordini-progress-bar-wrap');
   if(total>0){pw.style.display='block';document.getElementById('ordini-progress-label').textContent=`${done} di ${total}`;const pct=Math.round((done/total)*100);document.getElementById('ordini-progress-pct').textContent=pct+'%';document.getElementById('ordini-progress-fill').style.width=pct+'%';}
   else pw.style.display='none';
-  if(f.length===0){el.innerHTML=`<div class="empty-state"><div class="empty-icon">📦</div><div class="empty-title">Nessuna consegna oggi</div><div class="empty-sub">Aggiungi le consegne del turno</div></div>`;return;}
+  if(f.length===0){el.innerHTML=`<div class="empty-state"><div class="empty-icon">📦</div><div class="empty-title">Nessuna consegna oggi</div></div>`;return;}
   el.innerHTML=f.map(o=>`<div class="ordine-item"><div class="ordine-check ${o.done?'done':''}" onclick="toggleOrdine(${o.id})">${o.done?'✓':''}</div><div class="ordine-info"><div class="ordine-cliente ${o.done?'done':''}">${o.cliente}</div>${o.indirizzo?`<div class="ordine-indirizzo">📍 ${o.indirizzo}</div>`:''}</div><div class="icon-btn" onclick="deleteOrdine(${o.id})">🗑</div></div>`).join('');
 }
 
@@ -631,7 +661,7 @@ function salvaMaint(){const tipo=document.getElementById('maint-tipo').value,des
 function deleteMaint(id){if(!confirm('Eliminare?'))return;manutenzioni=manutenzioni.filter(x=>x.id!==id);saveAll();renderMaint();}
 function renderMaint(){
   const el=document.getElementById('maint-list');
-  if(manutenzioni.length===0){el.innerHTML=`<div class="empty-state"><div class="empty-icon">🔧</div><div class="empty-title">Nessun intervento</div><div class="empty-sub">Registra il primo intervento</div></div>`;return;}
+  if(manutenzioni.length===0){el.innerHTML=`<div class="empty-state"><div class="empty-icon">🔧</div><div class="empty-title">Nessun intervento</div></div>`;return;}
   const kmAttuali=kmLog.length>0?kmLog[kmLog.length-1].km:0;
   el.innerHTML=manutenzioni.map(m=>{
     const icons={tagliando:'🛢',revisione:'📋',generico:'🔧'};
@@ -654,8 +684,8 @@ function renderReportList(){
   const search=(document.getElementById('search-input')?.value||'').toLowerCase();
   const now=new Date();
   let filtered=turni.filter(t=>{const d=new Date(t.data);const ms=!search||formatDate(t.data).toLowerCase().includes(search)||String(d.getFullYear()).includes(search);let mf=true;if(currentFilter==='mattina')mf=t.tipo==='mattina';if(currentFilter==='pomeriggio')mf=t.tipo==='pomeriggio';if(currentFilter==='questa-settimana')mf=(now-d)/86400000<7;if(currentFilter==='questo-mese')mf=d.getMonth()===now.getMonth()&&d.getFullYear()===now.getFullYear();return ms&&mf;});
-  if(filtered.length===0){el.innerHTML=`<div class="empty-state"><div class="empty-icon">📭</div><div class="empty-title">Nessun turno trovato</div><div class="empty-sub">Avvia il primo turno!</div></div>`;return;}
-  el.innerHTML=filtered.map(t=>`<div class="report-item" onclick="showDetail(${t.id})"><div class="report-icon ${t.tipo}">${t.tipo==='mattina'?'☀️':'🌆'}</div><div class="report-info"><div class="report-date">${formatDate(t.data)}</div><div class="report-meta">${t.tipo==='mattina'?'Mattina':'Pomeriggio'} · ${t.distance} km · ${formatTime(t.driveSeconds)} guida · ${t.avgSpeed} km/h media</div></div><div class="report-arrow">›</div></div>`).join('');
+  if(filtered.length===0){el.innerHTML=`<div class="empty-state"><div class="empty-icon">📭</div><div class="empty-title">Nessun turno trovato</div></div>`;return;}
+  el.innerHTML=filtered.map(t=>`<div class="report-item" onclick="showDetail(${t.id})"><div class="report-icon ${t.tipo}">${t.tipo==='mattina'?'☀️':'🌆'}</div><div class="report-info"><div class="report-date">${formatDate(t.data)}</div><div class="report-meta">${t.tipo==='mattina'?'Mattina':'Pomeriggio'} · ${t.distance} km · ${formatTime(t.driveSeconds)} guida</div></div></div>`).join('');
 }
 
 function showDetail(id){
@@ -678,11 +708,9 @@ function showDetail(id){
       <div class="stat-row"><span class="stat-name">🕐 Percorrenza totale</span><span class="stat-val">${formatTime(t.totalSeconds)}</span></div>
       <div class="stat-row"><span class="stat-name">📈 Efficienza</span><span class="stat-val">${eff}%</span></div>
     </div></div>
-    <div class="card"><div class="card-header"><span class="card-title">Andamento velocità</span></div><div class="chart-wrap" style="height:170px"><canvas id="sc-${id}"></canvas></div></div>
+    <div class="card"><div class="card-header"><span class="card-title">Andamento velocità</span></div><div class="chart-wrap"><canvas id="sc-${id}"></canvas></div></div>
     <div class="card"><div class="card-header"><span class="card-title">Percorso su mappa</span></div>
-      ${hasRoute
-        ?`<div id="leaflet-map-${id}" class="map-real"></div>`
-        :`<div style="padding:30px;text-align:center;color:var(--text4)"><p style="font-size:28px">🗺</p><p style="font-size:13px;margin-top:6px">Percorso GPS non disponibile per questo turno</p></div>`}
+      ${hasRoute?`<div id="leaflet-map-${id}" class="map-real"></div>`:`<div style="padding:30px;text-align:center;color:var(--text4)"><p style="font-size:28px">🗺</p><p style="font-size:13px;margin-top:6px">Percorso GPS non disponibile</p></div>`}
     </div>
     <button class="btn btn-primary" onclick="esportaPDF(${t.id})">📄 Esporta PDF</button>
     <button class="btn" style="width:calc(100% - 32px);margin:0 16px 10px;padding:15px;border-radius:var(--radius2);border:none;font-size:16px;font-weight:600;cursor:pointer;background:rgba(255,59,48,0.1);color:var(--red)" onclick="deleteTurno(${t.id})">🗑 Elimina</button>`;
@@ -712,7 +740,7 @@ function deleteTurno(id){if(!confirm('Eliminare?'))return;turni=turni.filter(t=>
 
 function renderCompare(){
   const el=document.getElementById('compare-content');
-  if(turni.length<2){el.innerHTML=`<div class="empty-state"><div class="empty-icon">📊</div><div class="empty-title">Dati insufficienti</div><div class="empty-sub">Completa almeno 2 turni</div></div>`;return;}
+  if(turni.length<2){el.innerHTML=`<div class="empty-state"><div class="empty-icon">📊</div><div class="empty-title">Dati insufficienti</div></div>`;return;}
   const byMonth={};turni.forEach(t=>{const d=new Date(t.data);const k=`${d.getFullYear()}-${pad(d.getMonth()+1)}`;if(!byMonth[k])byMonth[k]={label:`${['Gen','Feb','Mar','Apr','Mag','Giu','Lug','Ago','Set','Ott','Nov','Dic'][d.getMonth()]} ${d.getFullYear()}`,turni:[]};byMonth[k].turni.push(t);});
   const months=Object.keys(byMonth).sort().reverse().slice(0,6);
   const labels=months.map(k=>byMonth[k].label);
@@ -742,7 +770,7 @@ function esportaPDF(id){
   doc.setFillColor(0,122,255);doc.rect(0,0,W,38,'F');doc.setTextColor(255,255,255);doc.setFontSize(20);doc.setFont('helvetica','bold');doc.text('TruckLog Pro',M,16);doc.setFontSize(11);doc.setFont('helvetica','normal');doc.text(`Turno ${t.tipo==='mattina'?'Mattina':'Pomeriggio'} · ${formatDate(t.data)}`,M,26);doc.text(`Generato il ${new Date().toLocaleDateString('it-IT')}`,M,34);
   doc.setTextColor(28,28,30);let y=50;doc.setFontSize(13);doc.setFont('helvetica','bold');doc.text('Statistiche',M,y);y+=8;doc.setFontSize(10);doc.setFont('helvetica','normal');
   [[`Distanza`,`${t.distance} km`],[`Vel. media (in movimento)`,`${t.avgSpeed} km/h`],[`Vel. massima`,`${t.maxSpeed} km/h`],[`Tempo guida`,formatTime(t.driveSeconds)],[`Pause`,formatTime(t.totalSeconds-t.driveSeconds)],[`Percorrenza totale`,formatTime(t.totalSeconds)],[`Efficienza`,`${t.totalSeconds>0?Math.round((t.driveSeconds/t.totalSeconds)*100):0}%`]].forEach(([l,v],i)=>{doc.setFillColor(i%2===0?242:248,i%2===0?242:248,i%2===0?247:252);doc.rect(M,y-4,W-M*2,8,'F');doc.text(l,M+3,y);doc.setFont('helvetica','bold');doc.text(v,W-M-3,y,{align:'right'});doc.setFont('helvetica','normal');y+=9;});
-  doc.setFontSize(9);doc.setTextColor(142,142,147);doc.text('TruckLog Pro v4.0 · by Mirko',W/2,290,{align:'center'});
+  doc.setFontSize(9);doc.setTextColor(142,142,147);doc.text('TruckLog Pro v4.1 · by Mirko',W/2,290,{align:'center'});
   doc.save(`TruckLog_${t.tipo}_${formatDate(t.data).replace(/ /g,'_')}.pdf`);
 }
 
